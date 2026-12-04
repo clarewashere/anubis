@@ -2,6 +2,7 @@ local HttpService = game:GetService("HttpService")
 
 local SaveManager = {
     Folder = "AnubisUI",
+    SubFolder = nil,
     Ignore = {},
     Library = nil,
 }
@@ -13,11 +14,31 @@ local function notify(self, title, text)
     if lib and lib.Notify then lib:Notify({ Title = title, Description = text, Time = 3 }) else print("[SaveManager] " .. title .. ": " .. text) end
 end
 
-function SaveManager:SetLibrary(lib) self.Library = lib return self end
+function SaveManager:SetLibrary(lib)
+    self.Library = lib
+    lib._settingsHook = function(cat) self:BuildConfigSection(cat) end
+    for _, cat in ipairs(lib.SettingsCategories or {}) do
+        self:BuildConfigSection(cat)
+    end
+    return self
+end
+
+function SaveManager:SetSubFolder(sub)
+    self.SubFolder = sub
+    self:_ensureFolders()
+    if self._refreshList then self._refreshList() end
+    return self
+end
+
+function SaveManager:_base()
+    if self.SubFolder and self.SubFolder ~= "" then return self.Folder .. "/" .. self.SubFolder end
+    return self.Folder
+end
 
 function SaveManager:SetFolder(folder)
     self.Folder = folder
     self:_ensureFolders()
+    if self._refreshList then self._refreshList() end
     return self
 end
 
@@ -33,12 +54,14 @@ function SaveManager:_ensureFolders()
     if not hasFiles then return end
     pcall(function()
         if not isfolder(self.Folder) then makefolder(self.Folder) end
-        local cfg = self.Folder .. "/configs"
+        local base = self:_base()
+        if not isfolder(base) then makefolder(base) end
+        local cfg = base .. "/configs"
         if not isfolder(cfg) then makefolder(cfg) end
     end)
 end
 
-local function path(self, name) return self.Folder .. "/configs/" .. name .. ".json" end
+local function path(self, name) return self:_base() .. "/configs/" .. name .. ".json" end
 
 local function encodeSetting(st)
     if st.Type == "Color" then
@@ -70,7 +93,7 @@ function SaveManager:_snapshot()
         end
         for _, mod in ipairs(cat.Modules) do
             local key = cat.Name .. "/" .. mod.Name
-            if not self.Ignore[key] then
+            if not self.Ignore[key] and not mod._noSave then
                 local entry = { enabled = mod.Enabled, key = mod.Key or false, hold = mod.HoldMode, settings = {} }
                 for _, st in ipairs(mod.Settings) do
                     if st.Type ~= "Button" and not self.Ignore[key .. "/" .. st.Name] then
@@ -103,7 +126,7 @@ function SaveManager:_apply(data)
         for _, mod in ipairs(cat.Modules) do
             local key = cat.Name .. "/" .. mod.Name
             local entry = data.modules and data.modules[key]
-            if entry and not self.Ignore[key] then
+            if entry and not self.Ignore[key] and not mod._noSave then
                 mod.HoldMode = entry.hold and true or false
                 if entry.key ~= nil then mod.Key = entry.key or nil end
                 for _, st in ipairs(mod.Settings) do
@@ -134,7 +157,7 @@ function SaveManager:GetConfigs()
     local out = {}
     if not hasFiles then return out end
     self:_ensureFolders()
-    local ok, files = pcall(listfiles, self.Folder .. "/configs")
+    local ok, files = pcall(listfiles, self:_base() .. "/configs")
     if ok then
         for _, f in ipairs(files) do
             local name = f:match("([^/\\]+)%.json$")
@@ -177,7 +200,7 @@ end
 
 function SaveManager:GetAutoload()
     if not hasFiles then return nil end
-    local p = self.Folder .. "/autoload.txt"
+    local p = self:_base() .. "/autoload.txt"
     if isfile(p) then
         local ok, v = pcall(readfile, p)
         if ok and v ~= "" then return v end
@@ -188,7 +211,7 @@ end
 function SaveManager:SetAutoload(name)
     if not hasFiles then return false end
     self:_ensureFolders()
-    local p = self.Folder .. "/autoload.txt"
+    local p = self:_base() .. "/autoload.txt"
     if name then
         writefile(p, name)
     elseif isfile(p) and delfile then
@@ -198,6 +221,7 @@ function SaveManager:SetAutoload(name)
 end
 
 function SaveManager:LoadAutoloadConfig()
+    if self._refreshList then self._refreshList() end
     local name = self:GetAutoload()
     if name then
         local ok, err = self:Load(name)
@@ -207,19 +231,31 @@ end
 
 function SaveManager:BuildConfigSection(window, categoryName)
     assert(self.Library, "call SaveManager:SetLibrary(Library) first")
-    local cat = window:AddCategory(categoryName or "Config", "papyrus")
-    cat._noSave = true
+    local cat
+    if window.AddModule then
+        cat = window
+    else
+        cat = window:AddCategory(categoryName or "Config", "papyrus")
+    end
+
+    if cat._configBuilt then return cat end
+    cat._configBuilt = true
 
     local name = cat:AddModule({ Name = "Config", Description = "Save and load your module settings.", Default = false })
+    name._noSave = true
     local nameBox = name:AddTextbox({ Name = "Config name", Placeholder = "my config" })
     local list = name:AddDropdown({ Name = "Config list", Options = self:GetConfigs(), Default = nil })
 
     local function refresh()
         local configs = self:GetConfigs()
         list.Options = configs
-        if not table.find(configs, list.Value) then list.Value = configs[1] end
+        if not table.find(configs, list.Value) then
+            local auto = self:GetAutoload()
+            list.Value = (auto and table.find(configs, auto)) and auto or configs[1]
+        end
         if list.refresh then list.refresh() end
     end
+    self._refreshList = refresh
     refresh()
 
     local function result(ok, okText, err)
