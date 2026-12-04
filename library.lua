@@ -2073,7 +2073,7 @@ function Category:AddModule(o)
     local m = setmetatable({
         Name = o.Name or "Module", Description = o.Description, Category = self, Enabled = false,
         Callback = o.Callback, HoldMode = o.HoldMode or false, Settings = {},
-        IsAction = o.Action ~= nil, ActionFn = o.Action, Id = self.Name .. ":" .. (o.Name or "Module"), UI = self.UI,
+        IsAction = o.Action ~= nil, ShowInList = o.ShowInList ~= false, ActionFn = o.Action, Id = self.Name .. ":" .. (o.Name or "Module"), UI = self.UI,
     }, Module)
     if typeof(o.Key) == "EnumItem" then m.Key = o.Key.Name else m.Key = o.Key end
     self.Modules[#self.Modules + 1] = m
@@ -2166,6 +2166,516 @@ end
 Lib.Setting = Setting
 Lib.Module = Module
 
+local Hud = {}
+Hud.__index = Hud
+
+local H_VALUE = rgb(245, 245, 247)
+local H_LABEL = rgb(163, 163, 171)
+local H_CHAR = {}
+
+local function round(v) return math.floor(v + 0.5) end
+local function px(base, scale) return math.max(6, round(base * scale)) end
+local function sstep(t) t = clamp(t, 0, 1) return t * t * (3 - 2 * t) end
+
+local function charWidth(ch, size, font)
+    local key = ch .. "|" .. size .. "|" .. tostring(font)
+    local w = H_CHAR[key]
+    if not w then
+        if ch == " " then w = size * 0.28 else w = textWidth(ch, size, font) end
+        H_CHAR[key] = w
+    end
+    return w
+end
+
+local function digitCell(size, font)
+    local key = "cell|" .. size .. "|" .. tostring(font)
+    local c = H_CHAR[key]
+    if not c then
+        c = 0
+        for d = 0, 9 do c = math.max(c, charWidth(tostring(d), size, font)) end
+        H_CHAR[key] = c
+    end
+    return c
+end
+
+local function tabularWidth(text, size, font)
+    local cell = digitCell(size, font)
+    local w = 0
+    for i = 1, #text do
+        local ch = text:sub(i, i)
+        if ch:match("%d") then w = w + cell else w = w + charWidth(ch, size, font) end
+    end
+    return w
+end
+
+local function drawTabular(parent, text, size, font, x, y, h, color, guard)
+    local cell = digitCell(size, font)
+    local cx = 0
+    for i = 1, #text do
+        local ch = text:sub(i, i)
+        local isDigit = ch:match("%d") ~= nil
+        local w = isDigit and cell or charWidth(ch, size, font)
+        if ch ~= " " then
+            local function mk(ox, oy, col, transp, z)
+                new("TextLabel", {
+                    BackgroundTransparency = 1, Text = ch, TextSize = size, Font = font, TextColor3 = col, TextTransparency = transp,
+                    Position = UDim2.fromOffset(x + cx + ox, y + oy), Size = UDim2.fromOffset(w, h),
+                    TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = z,
+                }, parent)
+            end
+            if guard then mk(1, 1, C.Black, 0.451, 2) end
+            mk(0, 0, color, 0, 3)
+        end
+        cx = cx + w
+    end
+    return cx
+end
+
+local function drawText(parent, text, size, font, x, y, h, color, guard)
+    local w = textWidth(text, size, font)
+    local function mk(ox, oy, col, transp, z)
+        new("TextLabel", {
+            BackgroundTransparency = 1, Text = text, TextSize = size, Font = font, TextColor3 = col, TextTransparency = transp,
+            Position = UDim2.fromOffset(x + ox, y + oy), Size = UDim2.fromOffset(w + 2, h),
+            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = z,
+        }, parent)
+    end
+    if guard then mk(1, 1, C.Black, 0.451, 2) end
+    mk(0, 0, color, 0, 3)
+    return w
+end
+
+function Hud.new(ui)
+    local self = setmetatable({}, Hud)
+    self.ui = ui
+    self.visible = true
+    self.Rounding = 8
+
+    self.ModuleList = {
+        Enabled = true,
+        Scale = 0.8,
+        Side = "Right",
+        Anchor = "Top",
+        Margin = Vector2.new(10, 10),
+        Surface = { Color = rgb(22, 24, 29), Opacity = 0.6 },
+    }
+
+    self.InfoBar = {
+        Enabled = true,
+        Scale = 1.15,
+        Top = 21.5,
+        Time = true,
+        Fps = true,
+        Ping = true,
+        Surface = { Color = rgb(22, 24, 29), Opacity = 0.85, Background = "None", LineOpacity = 0.5 },
+    }
+
+    self.gui = new("ScreenGui", {
+        Name = "AnubisHud", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 90,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    }, ui.gui.Parent)
+
+    self.listRoot = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, self.gui)
+    self.shadowGroups = {}
+    for k = 1, 3 do
+        self.shadowGroups[k] = new("CanvasGroup", { BackgroundTransparency = 1, GroupTransparency = tr(0.051), ZIndex = 1 }, self.listRoot)
+    end
+    self.fillGroup = new("CanvasGroup", { BackgroundTransparency = 1, GroupTransparency = tr(self.ModuleList.Surface.Opacity), ZIndex = 2 }, self.listRoot)
+    self.textLayer = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3 }, self.listRoot)
+    self.rows = {}
+    self.order = {}
+
+    self.barRoot = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, self.gui)
+    self.barHolder = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(10, 10) }, self.barRoot)
+    self.barShadows = {}
+    for k = 1, 3 do
+        local f = new("Frame", { BackgroundColor3 = C.Black, BorderSizePixel = 0, ZIndex = 1 }, self.barHolder)
+        self.barShadows[k] = { f = f, c = corner(f, 8) }
+    end
+    self.barFill = new("CanvasGroup", { BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 2 }, self.barHolder)
+    self.barFillCorner = corner(self.barFill, 8)
+    self.barStroke = stroke(self.barFill, C.White, 0.09, 1)
+    self.barPattern = Pattern.new(self.barFill, self.InfoBar.Surface)
+    self.barContent = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3 }, self.barHolder)
+
+    self.frames, self.acc, self.fps, self.ping = 0, 0, 0, 0
+    self.barSig = nil
+    self.barW, self.barH = 10, 10
+
+    self._conn = RunService.RenderStepped:Connect(function(dt) self:_update(dt) end)
+    return self
+end
+
+function Hud:SetVisible(b)
+    self.visible = b and true or false
+    self.gui.Enabled = self.visible
+end
+
+function Hud:Destroy()
+    if self._conn then self._conn:Disconnect() end
+    self.gui:Destroy()
+end
+
+function Hud:_listed(m)
+    if m.IsAction or m.ShowInList == false then return false end
+    local cat = m.Category
+    if cat and type(cat.Name) == "string" and cat.Name:lower() == "settings" then return false end
+    return true
+end
+
+function Hud:_readPing()
+    local ok, v = pcall(function()
+        return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(v) == "number" then return math.max(0, round(v)) end
+    return self.ping
+end
+
+function Hud:_buildBar(items)
+    local cfg = self.InfoBar
+    local s = cfg.Scale
+    local font = Theme.Font
+    local vpx, lpx = px(18, s), px(14, s)
+    local segs = {}
+    local total = 12 * s * 2
+
+    for i, it in ipairs(items) do
+        local vw = tabularWidth(it.value, vpx, font)
+        local dw = it.dim and tabularWidth(it.dim, vpx, font) or 0
+        local content = vw + dw
+        if it.unit then content = content + 4 * s + textWidth(it.unit, lpx, font) end
+        local slot = math.ceil(content)
+        segs[i] = { it = it, vw = vw, dw = dw, content = content, slot = slot }
+        total = total + slot
+    end
+    if #segs > 1 then total = total + (#segs - 1) * (10 * s * 2 + 1) end
+
+    local w, h = round(total), round(28 * s)
+    self.barW, self.barH = w, h
+    self.barHolder.Size = UDim2.fromOffset(w, h)
+
+    local surf = cfg.Surface
+    local r = self.Rounding * s
+    self.barFill.BackgroundColor3 = surf.Color
+    self.barFill.BackgroundTransparency = tr(surf.Opacity)
+    self.barFillCorner.CornerRadius = UDim.new(0, r)
+    self.barPattern.surface = surf
+
+    local sc = math.max(1, s)
+    local geo = {
+        { -sc, -0.5 * sc, w + 2 * sc, h + 2 * sc, 0.18, r + sc },
+        { -2 * sc, 0.5 * sc, w + 4 * sc, h + 3 * sc, 0.09, r + 2 * sc },
+        { -3 * sc, 1.5 * sc, w + 6 * sc, h + 4.5 * sc, 0.047, r + 3 * sc },
+    }
+    for k = 1, 3 do
+        local g, sh = geo[k], self.barShadows[k]
+        sh.f.Position = UDim2.fromOffset(g[1], g[2])
+        sh.f.Size = UDim2.fromOffset(g[3], g[4])
+        sh.f.BackgroundTransparency = tr(g[5])
+        sh.c.CornerRadius = UDim.new(0, g[6])
+    end
+
+    for _, c in ipairs(self.barContent:GetChildren()) do c:Destroy() end
+    local guard = surf.Opacity < 0.55
+    local valueTop = math.floor((h - vpx) * 0.5)
+    local cx = 12 * s
+
+    for i, seg in ipairs(segs) do
+        local it = seg.it
+        local vx = it.unit and (cx + seg.slot - seg.content) or cx
+        drawTabular(self.barContent, it.value, vpx, font, vx, 0, h, H_VALUE, guard)
+        vx = vx + seg.vw
+        if it.dim then
+            drawTabular(self.barContent, it.dim, vpx, font, vx, 0, h, H_LABEL, guard)
+            vx = vx + seg.dw
+        end
+        if it.unit then
+            drawText(self.barContent, it.unit, lpx, font, vx + 4 * s, 1 * s, h, H_LABEL, guard)
+        end
+        cx = cx + seg.slot
+        if i < #segs then
+            new("Frame", {
+                BackgroundColor3 = C.White, BackgroundTransparency = tr(0.122), BorderSizePixel = 0,
+                Position = UDim2.fromOffset(round(cx + 10 * s), round(h * 0.5 - 6 * s)), Size = UDim2.fromOffset(1, round(12 * s)), ZIndex = 3,
+            }, self.barContent)
+            cx = cx + 10 * s * 2 + 1
+        end
+    end
+end
+
+function Hud:_updateBar(dt)
+    local cfg = self.InfoBar
+    self.barRoot.Visible = cfg.Enabled
+    if not cfg.Enabled then return end
+
+    self.acc = self.acc + dt
+    self.frames = self.frames + 1
+    if self.acc >= 0.5 then
+        self.fps = round(self.frames / self.acc)
+        self.frames, self.acc = 0, 0
+        if cfg.Ping then self.ping = self:_readPing() end
+    end
+
+    local items = {}
+    local sig = {}
+    if cfg.Time then
+        local t = os.date("*t")
+        items[#items + 1] = { value = string.format("%02d:%02d", t.hour, t.min), dim = string.format(":%02d", t.sec) }
+        sig[#sig + 1] = t.hour .. ":" .. t.min .. ":" .. t.sec
+    end
+    if cfg.Fps then
+        items[#items + 1] = { value = tostring(self.fps), unit = "fps" }
+        sig[#sig + 1] = "f" .. self.fps
+    end
+    if cfg.Ping then
+        items[#items + 1] = { value = tostring(self.ping), unit = "ms" }
+        sig[#sig + 1] = "p" .. self.ping
+    end
+
+    if #items == 0 then
+        self.barRoot.Visible = false
+        return
+    end
+
+    local key = table.concat(sig, "|") .. "|" .. cfg.Scale .. "|" .. self.Rounding .. "|" .. tostring(cfg.Surface.Opacity) .. "|" .. tostring(cfg.Surface.Color)
+    if key ~= self.barSig then
+        self.barSig = key
+        self:_buildBar(items)
+    end
+
+    local sw = self.gui.AbsoluteSize.X
+    self.barHolder.Position = UDim2.fromOffset(round((sw - self.barW) / 2), round(cfg.Top))
+    self.barPattern:update()
+end
+
+function Hud:_makeRow(m, cfg, s)
+    local row = { module = m, anim = 0, shadow = {}, patches = {} }
+    local col = cfg.Surface.Color
+    row.fill = new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0 }, self.fillGroup)
+    row.fillCorner = corner(row.fill, 4)
+    for i = 1, 4 do
+        row.patches[i] = new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, Visible = false }, self.fillGroup)
+    end
+    for k = 1, 3 do
+        local f = new("Frame", { BackgroundColor3 = C.Black, BorderSizePixel = 0 }, self.shadowGroups[k])
+        row.shadow[k] = { f = f, c = corner(f, 4) }
+    end
+    row.clip = new("Frame", { BackgroundTransparency = 1, ClipsDescendants = true }, self.textLayer)
+    local function lbl(col2, z)
+        return new("TextLabel", {
+            BackgroundTransparency = 1, Text = m.Name, Font = Theme.Font, TextColor3 = col2, ZIndex = z,
+            TextYAlignment = Enum.TextYAlignment.Center,
+        }, row.clip)
+    end
+    row.textShadow = lbl(C.Black, 1)
+    row.label = lbl(C.White, 2)
+    return row
+end
+
+function Hud:_destroyRow(row)
+    row.fill:Destroy()
+    for _, p in ipairs(row.patches) do p:Destroy() end
+    for _, sh in ipairs(row.shadow) do sh.f:Destroy() end
+    row.clip:Destroy()
+end
+
+function Hud:_updateList(dt)
+    local cfg = self.ModuleList
+    self.listRoot.Visible = cfg.Enabled
+    if not cfg.Enabled then return end
+
+    local s = cfg.Scale
+    local tpx = px(17, s)
+    local rowFull = 18 * s
+    local radius = math.min(self.Rounding, 6) * s
+    local right = cfg.Side ~= "Left"
+    local pad = 6 * s
+    local font = Theme.Font
+    local k = 1 - math.exp(-12 * dt)
+
+    local changed = false
+    for _, m in ipairs(self.ui.Modules) do
+        if self:_listed(m) and m.Enabled and not self.rows[m] then
+            self.rows[m] = self:_makeRow(m, cfg, s)
+            changed = true
+        end
+    end
+
+    local count = 0
+    for m, row in pairs(self.rows) do
+        local target = (m.Enabled and self:_listed(m)) and 1 or 0
+        if row.anim ~= target then
+            local nx = row.anim + (target - row.anim) * k
+            if math.abs(nx - target) < 0.005 then nx = target end
+            row.anim = nx
+            changed = true
+        end
+        if row.anim == 0 and target == 0 then
+            self:_destroyRow(row)
+            self.rows[m] = nil
+            changed = true
+        else
+            count = count + 1
+            if row.measuredPx ~= tpx or row.measuredName ~= m.Name then
+                row.measuredPx, row.measuredName = tpx, m.Name
+                row.nameW = textWidth(m.Name, tpx, font)
+                row.label.Text = m.Name
+                row.textShadow.Text = m.Name
+                row.label.TextSize = tpx
+                row.textShadow.TextSize = tpx
+                changed = true
+            end
+        end
+    end
+
+    local sw, sh = self.gui.AbsoluteSize.X, self.gui.AbsoluteSize.Y
+    local layoutKey = sw .. "x" .. sh .. "|" .. s .. "|" .. cfg.Side .. "|" .. cfg.Anchor .. "|" .. cfg.Margin.X .. "|" .. cfg.Margin.Y .. "|" .. self.Rounding
+    if layoutKey ~= self.listKey then
+        self.listKey = layoutKey
+        changed = true
+    end
+    if not changed then return end
+
+    local order = {}
+    for _, row in pairs(self.rows) do order[#order + 1] = row end
+    local bottom = cfg.Anchor == "Bottom"
+    table.sort(order, function(a, b)
+        if a.nameW ~= b.nameW then
+            if bottom then return a.nameW < b.nameW end
+            return a.nameW > b.nameW
+        end
+        return a.module.Name < b.module.Name
+    end)
+
+    local totalH = 0
+    for _, row in ipairs(order) do totalH = totalH + rowFull * sstep(row.anim) end
+    local cy = bottom and (sh - cfg.Margin.Y - totalH) or cfg.Margin.Y
+    local edgeX = right and (sw - cfg.Margin.X) or cfg.Margin.X
+
+    local steps = {}
+    for _, row in ipairs(order) do
+        local open = sstep(row.anim)
+        local rowH = rowFull * open
+        local top = round(cy)
+        local bot = round(cy + rowH)
+        cy = cy + rowH
+        if bot > top then
+            local rowW = round(12 * s + row.nameW)
+            local slide = round(rowW * (1 - open))
+            local l = right and (edgeX - rowW + slide) or (edgeX - slide)
+            steps[#steps + 1] = { row = row, l = l, t = top, r = l + rowW, b = bot, a = math.min(1, row.anim * 1.5), rowW = rowW }
+        else
+            row.fill.Visible = false
+            for _, p in ipairs(row.patches) do p.Visible = false end
+            for _, shd in ipairs(row.shadow) do shd.f.Visible = false end
+            row.clip.Visible = false
+        end
+    end
+
+    if #steps == 0 then
+        for k2 = 1, 3 do self.shadowGroups[k2].Visible = false end
+        self.fillGroup.Visible = false
+        return
+    end
+    for k2 = 1, 3 do self.shadowGroups[k2].Visible = true end
+    self.fillGroup.Visible = true
+
+    local minL, minT, maxR, maxB = math.huge, math.huge, -math.huge, -math.huge
+    for _, q in ipairs(steps) do
+        minL = math.min(minL, q.l)
+        minT = math.min(minT, q.t)
+        maxR = math.max(maxR, q.r)
+        maxB = math.max(maxB, q.b)
+    end
+    local pad2 = 12
+    local ox, oy = minL - pad2, minT - pad2
+    local gw, gh = maxR - minL + pad2 * 2, maxB - minT + pad2 * 2 + 4
+    local function placeGroup(g)
+        g.Position = UDim2.fromOffset(ox, oy)
+        g.Size = UDim2.fromOffset(gw, gh)
+    end
+    placeGroup(self.fillGroup)
+    for k2 = 1, 3 do placeGroup(self.shadowGroups[k2]) end
+
+    local textInset = math.floor((rowFull - tpx) / 2)
+    local spreadBase = math.max(1, s)
+    local fillColor = cfg.Surface.Color
+
+    for j, q in ipairs(steps) do
+        local row = q.row
+        local up, dn = steps[j - 1], steps[j + 1]
+        local w, h = q.r - q.l, q.b - q.t
+        local tl = (up == nil) or up.l > q.l + 0.5
+        local trc = (up == nil) or up.r < q.r - 0.5
+        local bl = (dn == nil) or dn.l > q.l + 0.5
+        local brc = (dn == nil) or dn.r < q.r - 0.5
+        local rr = math.min(radius, h / 2, w / 2)
+
+        row.fill.Visible = true
+        row.fill.BackgroundColor3 = fillColor
+        row.fill.Position = UDim2.fromOffset(q.l - ox, q.t - oy)
+        row.fill.Size = UDim2.fromOffset(w, h)
+        row.fill.BackgroundTransparency = tr(q.a)
+        row.fillCorner.CornerRadius = UDim.new(0, rr)
+
+        local flags = { tl, trc, bl, brc }
+        local pos = {
+            { q.l - ox, q.t - oy },
+            { q.r - ox - rr, q.t - oy },
+            { q.l - ox, q.b - oy - rr },
+            { q.r - ox - rr, q.b - oy - rr },
+        }
+        for i = 1, 4 do
+            local p = row.patches[i]
+            if flags[i] then
+                p.Visible = false
+            else
+                p.Visible = true
+                p.BackgroundColor3 = fillColor
+                p.BackgroundTransparency = tr(q.a)
+                p.Position = UDim2.fromOffset(pos[i][1], pos[i][2])
+                p.Size = UDim2.fromOffset(rr, rr)
+            end
+        end
+
+        for k2 = 1, 3 do
+            local spread = k2 * spreadBase
+            local shd = row.shadow[k2]
+            local first, last = (j == 1), (j == #steps)
+            local top = q.t - (first and spread or 0)
+            local bot = q.b + (last and (spread + spreadBase) or 0)
+            shd.f.Visible = true
+            shd.f.Position = UDim2.fromOffset(q.l - spread - ox, top - oy)
+            shd.f.Size = UDim2.fromOffset(w + spread * 2, bot - top)
+            shd.f.BackgroundTransparency = tr(q.a)
+            shd.c.CornerRadius = UDim.new(0, radius + spread)
+        end
+
+        row.clip.Visible = true
+        row.clip.Position = UDim2.fromOffset(q.l, q.t)
+        row.clip.Size = UDim2.fromOffset(w, h)
+        local ty = textInset - (rowFull - h) * 0.5 - (rowFull - tpx) / 2 + (rowFull - tpx) / 2
+        local lw = w - pad
+        local xAlign = right and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left
+        local lx = right and 0 or pad
+        local yoff = -(rowFull - h) * 0.5
+        for _, lab in ipairs({ row.label, row.textShadow }) do
+            lab.TextXAlignment = xAlign
+            lab.Size = UDim2.fromOffset(lw, rowFull)
+            lab.Position = UDim2.fromOffset(lx + (lab == row.textShadow and 1 or 0), yoff + (lab == row.textShadow and 1 or 0))
+        end
+        local ta = row.anim * row.anim
+        row.label.TextTransparency = tr(ta)
+        row.textShadow.TextTransparency = tr(0.549 * ta)
+    end
+end
+
+function Hud:_update(dt)
+    if not self.visible then return end
+    self:_updateBar(dt)
+    self:_updateList(dt)
+end
+
 local TweenService = game:GetService("TweenService")
 
 local Library = { Windows = {}, SettingsCategories = {}, Theme = Theme, Lib = Lib, Version = "1.0.0" }
@@ -2177,10 +2687,23 @@ function Library:CreateWindow(cfg)
     })
     ui.gui.Name = "AnubisUI"
     local win = { UI = ui }
+    local hud = Hud.new(ui)
+    win.Hud = hud
 
     function win:AddCategory(name, icon, opts)
         local cat = ui:AddCategory(name, icon, opts)
         if type(name) == "string" and name:lower() == "settings" then
+            local hm = cat:AddModule({
+                Name = "HUD",
+                Description = "module list and info bar",
+                Default = true,
+                Callback = function(on) hud:SetVisible(on) end,
+            })
+            hm:AddToggle({ Name = "Module list", Default = true, Callback = function(v) hud.ModuleList.Enabled = v end })
+            hm:AddToggle({ Name = "Info bar", Default = true, Callback = function(v) hud.InfoBar.Enabled = v end })
+            hm:AddToggle({ Name = "Time", Default = true, Callback = function(v) hud.InfoBar.Time = v end })
+            hm:AddToggle({ Name = "FPS", Default = true, Callback = function(v) hud.InfoBar.Fps = v end })
+            hm:AddToggle({ Name = "Ping", Default = true, Callback = function(v) hud.InfoBar.Ping = v end })
             Library.SettingsCategories[#Library.SettingsCategories + 1] = cat
             if Library._settingsHook then Library._settingsHook(cat) end
         end
@@ -2194,6 +2717,7 @@ function Library:CreateWindow(cfg)
     function win:SetAccent(c) ui:SetAccent(c) end
     function win:SetToggleKeybind(k) ui.ToggleKey = k end
     function win:Destroy()
+        hud:Destroy()
         ui:Destroy()
         for i, w in ipairs(Library.Windows) do if w == win then table.remove(Library.Windows, i) break end end
     end
