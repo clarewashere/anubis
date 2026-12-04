@@ -2168,20 +2168,24 @@ Lib.Module = Module
 
 local TweenService = game:GetService("TweenService")
 
-local Library = { Windows = {}, Theme = Theme, Lib = Lib, Version = "1.0.0" }
+local Library = { Windows = {}, SettingsCategories = {}, Theme = Theme, Lib = Lib, Version = "1.0.0" }
 
 function Library:CreateWindow(cfg)
     cfg = cfg or {}
     local ui = Lib.new({
-        ToggleKey = cfg.ToggleKeybind or cfg.ToggleKey or Enum.KeyCode.RightShift,
-        Parent = cfg.Parent,
-        Tabs = cfg.Tabs,
-        DisplayOrder = cfg.DisplayOrder,
+        ToggleKey = cfg.ToggleKeybind or Enum.KeyCode.RightShift,
     })
-    ui.gui.Name = cfg.Title or "AnubisUI"
-    local win = { UI = ui, Title = cfg.Title or "anubis", Icon = cfg.Icon, Config = cfg }
+    ui.gui.Name = "AnubisUI"
+    local win = { UI = ui }
 
-    function win:AddCategory(name, icon, opts) return ui:AddCategory(name, icon, opts) end
+    function win:AddCategory(name, icon, opts)
+        local cat = ui:AddCategory(name, icon, opts)
+        if type(name) == "string" and name:lower() == "settings" then
+            Library.SettingsCategories[#Library.SettingsCategories + 1] = cat
+            if Library._settingsHook then Library._settingsHook(cat) end
+        end
+        return cat
+    end
     win.AddTab = win.AddCategory
     function win:Show() ui:Open() end
     function win:Hide() ui:Close() end
@@ -2195,7 +2199,7 @@ function Library:CreateWindow(cfg)
     end
 
     self.Windows[#self.Windows + 1] = win
-    if cfg.AutoShow then ui:Open() end
+    ui:Open()
     return win
 end
 
