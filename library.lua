@@ -2819,9 +2819,13 @@ end
 
 function Hud:_update(dt)
     if not self.visible then return end
-    self:_updateBar(dt)
-    self:_updateList(dt)
-    self:_updateWatchers()
+    for _, name in ipairs({ "_updateBar", "_updateList", "_updateWatchers" }) do
+        local ok, err = pcall(self[name], self, dt)
+        if not ok and self._lastErr ~= err then
+            self._lastErr = err
+            warn("[anubis hud] " .. name .. ": " .. tostring(err))
+        end
+    end
 end
 
 local TweenService = game:GetService("TweenService")
