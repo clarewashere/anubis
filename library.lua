@@ -2358,6 +2358,7 @@ function Hud:_collectPlayers()
     local now = os.clock()
     local lines = {}
     for _, p in ipairs(Players:GetPlayers()) do
+      if p ~= me then
         local id = p.UserId
         local watching = self.wList[id] ~= nil
         if watching then
@@ -2365,7 +2366,8 @@ function Hud:_collectPlayers()
         else
             self.wSince[id] = nil
         end
-        lines[#lines + 1] = { id = id, name = p.Name, watching = watching, since = self.wSince[id], self = p == me, alert = watching and math.max(0, 1 - (now - self.wSince[id]) / 4) or 0 }
+        lines[#lines + 1] = { id = id, name = p.Name, watching = watching, since = self.wSince[id], self = false, alert = watching and math.max(0, 1 - (now - self.wSince[id]) / 4) or 0 }
+      end
     end
     table.sort(lines, function(a, b)
         if a.watching ~= b.watching then return a.watching end
@@ -2373,13 +2375,14 @@ function Hud:_collectPlayers()
         if a.self ~= b.self then return a.self end
         return a.name:lower() < b.name:lower()
     end)
+    local total = #lines
     local max = self.Watchers.MaxRows
     local more = 0
     if #lines > max then
         more = #lines - max
         for i = #lines, max + 1, -1 do lines[i] = nil end
     end
-    return lines, more, #Players:GetPlayers()
+    return lines, more, total
 end
 
 function Hud:_updateWatchers()
@@ -2389,8 +2392,13 @@ function Hud:_updateWatchers()
         self.wSig = nil
         return
     end
-    self.wRoot.Visible = true
     local lines, more, total = self:_collectPlayers()
+    if #lines == 0 then
+        self.wRoot.Visible = false
+        self.wSig = nil
+        return
+    end
+    self.wRoot.Visible = true
     local now = os.clock()
     local sigParts = { cfg.Scale, cfg.X, cfg.Y, self.Rounding, tostring(cfg.Surface.Opacity), more, total }
     for _, w in ipairs(lines) do
