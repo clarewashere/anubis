@@ -2298,12 +2298,204 @@ function Hud.new(ui)
     self.barPattern = Pattern.new(self.barFill, self.InfoBar.Surface)
     self.barContent = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3 }, self.barHolder)
 
+    self:_initWatchers()
     self.frames, self.acc, self.fps, self.ping = 0, 0, 0, 0
     self.barSig = nil
     self.barW, self.barH = 10, 10
 
     self._conn = RunService.RenderStepped:Connect(function(dt) self:_update(dt) end)
     return self
+end
+
+local H_WARN = rgb(255, 69, 58)
+
+function Hud:_initWatchers()
+    self.Watchers = {
+        Enabled = true, Scale = 1, X = 10, Y = 43, Title = "PLAYERS", Text = "WATCHING YOU", MaxRows = 8,
+        Surface = { Color = rgb(22, 24, 29), Opacity = 0.2, Background = "Flow", LineOpacity = 1 },
+    }
+    self.wList = {}
+    self.wSince = {}
+    self.wRoot = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, self.gui)
+    self.wHolder = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(10, 10) }, self.wRoot)
+    self.wShadows = {}
+    for k = 1, 3 do
+        local f = new("Frame", { BackgroundColor3 = C.Black, BorderSizePixel = 0, ZIndex = 1 }, self.wHolder)
+        self.wShadows[k] = { f = f, c = corner(f, 8) }
+    end
+    self.wFill = new("CanvasGroup", { BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 2 }, self.wHolder)
+    self.wFillCorner = corner(self.wFill, 8)
+    self.wPattern = Pattern.new(self.wFill, self.Watchers.Surface)
+    self.wContent = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3 }, self.wHolder)
+    self.wSig = nil
+end
+
+function Hud:SetWatcher(id, name)
+    if not self.wList[id] then
+        self.wList[id] = { id = id, name = name, since = os.clock(), order = os.clock() }
+    else
+        self.wList[id].name = name
+    end
+end
+
+function Hud:RemoveWatcher(id)
+    self.wList[id] = nil
+end
+
+function Hud:ClearWatchers()
+    self.wList = {}
+    self.wSince = {}
+end
+
+local function fmtElapsed(sec)
+    sec = math.max(0, math.floor(sec))
+    if sec >= 3600 then return string.format("%d:%02d:%02d", sec // 3600, sec % 3600 // 60, sec % 60) end
+    return string.format("%d:%02d", sec // 60, sec % 60)
+end
+
+function Hud:_collectPlayers()
+    local me = Players.LocalPlayer
+    local now = os.clock()
+    local lines = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        local id = p.UserId
+        local watching = (p ~= me and me and p:GetAttribute("SpectateTargetUserId") == me.UserId) or self.wList[id] ~= nil
+        if watching then
+            self.wSince[id] = self.wSince[id] or now
+        else
+            self.wSince[id] = nil
+        end
+        lines[#lines + 1] = { id = id, name = p.Name, watching = watching, since = self.wSince[id], self = p == me, alert = watching and math.max(0, 1 - (now - self.wSince[id]) / 4) or 0 }
+    end
+    table.sort(lines, function(a, b)
+        if a.watching ~= b.watching then return a.watching end
+        if a.watching then return a.since < b.since end
+        if a.self ~= b.self then return a.self end
+        return a.name:lower() < b.name:lower()
+    end)
+    local max = self.Watchers.MaxRows
+    local more = 0
+    if #lines > max then
+        more = #lines - max
+        for i = #lines, max + 1, -1 do lines[i] = nil end
+    end
+    return lines, more, #Players:GetPlayers()
+end
+
+function Hud:_updateWatchers()
+    local cfg = self.Watchers
+    if not cfg.Enabled then
+        self.wRoot.Visible = false
+        self.wSig = nil
+        return
+    end
+    self.wRoot.Visible = true
+    local lines, more, total = self:_collectPlayers()
+    local now = os.clock()
+    local sigParts = { cfg.Scale, cfg.X, cfg.Y, self.Rounding, tostring(cfg.Surface.Opacity), more, total }
+    for _, w in ipairs(lines) do
+        if w.alert > 0 then sigParts[#sigParts + 1] = "a" .. math.floor(now * 20) end
+        sigParts[#sigParts + 1] = w.id .. w.name .. (w.watching and math.floor(now - w.since) or "-")
+    end
+    local sig = table.concat(sigParts, "|")
+    if sig ~= self.wSig then
+        self.wSig = sig
+        self:_buildWatchers(lines, now, more, total)
+    end
+    self.wPattern:update()
+end
+
+function Hud:_buildWatchers(lines, now, more, total)
+    local cfg = self.Watchers
+    local s = cfg.Scale
+    local font = Theme.Font
+    local tpx, lpx = px(17, s), px(14, s)
+    local rowFull, headH, pad = 22 * s, 20 * s, 8 * s
+    local face = math.max(8, round(16 * s / 8) * 8)
+    local nRows = #lines + (more > 0 and 1 or 0)
+
+    local count = tostring(total)
+    local headerW = textWidth(cfg.Title, lpx, font) + 5 * s + tabularWidth(count, tpx, font)
+    local nameCol, stateCol = 0, 0
+    local tag = cfg.Text
+    local tagW = textWidth(tag, lpx, font)
+    for _, w in ipairs(lines) do
+        w.nameW = textWidth(w.name, tpx, font)
+        nameCol = math.max(nameCol, w.nameW)
+        if w.watching then
+            w.value = fmtElapsed(now - w.since)
+            w.valueW = tabularWidth(w.value, tpx, font)
+            stateCol = math.max(stateCol, tagW + 4 * s + w.valueW)
+        end
+    end
+    local rowW = face + 6 * s + nameCol + (stateCol > 0 and 14 * s + stateCol or 0)
+    local w = round(pad * 2 + math.max(headerW, rowW, 120 * s))
+    local h = round(headH + rowFull * nRows)
+
+    self.wHolder.Position = UDim2.fromOffset(cfg.X, cfg.Y)
+    self.wHolder.Size = UDim2.fromOffset(w, h)
+    local surf = cfg.Surface
+    local r = math.min(self.Rounding, 6) * s
+    self.wFill.BackgroundColor3 = surf.Color
+    self.wFill.BackgroundTransparency = tr(surf.Opacity)
+    self.wFillCorner.CornerRadius = UDim.new(0, r)
+    self.wPattern.surface = surf
+
+    local sc = math.max(1, s)
+    local geo = {
+        { -sc, -0.5 * sc, w + 2 * sc, h + 2 * sc, 0.18, r + sc },
+        { -2 * sc, 0.5 * sc, w + 4 * sc, h + 3 * sc, 0.09, r + 2 * sc },
+        { -3 * sc, 1.5 * sc, w + 6 * sc, h + 4.5 * sc, 0.047, r + 3 * sc },
+    }
+    for k = 1, 3 do
+        local g, sh = geo[k], self.wShadows[k]
+        sh.f.Position = UDim2.fromOffset(g[1], g[2])
+        sh.f.Size = UDim2.fromOffset(g[3], g[4])
+        sh.f.BackgroundTransparency = tr(g[5])
+        sh.c.CornerRadius = UDim.new(0, g[6])
+    end
+
+    for _, c in ipairs(self.wContent:GetChildren()) do c:Destroy() end
+    local guard = surf.Opacity < 0.55
+    local cw = drawText(self.wContent, cfg.Title, lpx, font, pad, 0, headH, H_LABEL, guard)
+    drawTabular(self.wContent, count, tpx, font, pad + cw + 5 * s, 0, headH, H_VALUE, guard)
+
+    for i, ln in ipairs(lines) do
+        local rowH = round(rowFull)
+        local y0 = round(headH + rowFull * (i - 1))
+        if ln.watching then
+            local glow = 0.14
+            if ln.alert > 0 then
+                local el = (1 - ln.alert) * 4
+                glow = glow + 0.24 * ln.alert * (0.5 + 0.5 * math.cos(el * 2 * math.pi / 0.5))
+            end
+            local tint = new("Frame", {
+                BackgroundColor3 = H_WARN, BackgroundTransparency = tr(glow), BorderSizePixel = 0,
+                Position = UDim2.fromOffset(0, y0), Size = UDim2.fromOffset(w, rowH), ZIndex = 3,
+            }, self.wContent)
+            if i == nRows then corner(tint, r) end
+            new("Frame", {
+                BackgroundColor3 = H_WARN, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(round(3 * s), y0 + round(4 * s)), Size = UDim2.fromOffset(math.max(2, round(2 * s)), rowH - round(8 * s)), ZIndex = 4,
+            }, self.wContent)
+        end
+        local img = new("ImageLabel", {
+            BackgroundColor3 = C.Surface, BorderSizePixel = 0, Image = "rbxthumb://type=AvatarHeadShot&id=" .. ln.id .. "&w=48&h=48",
+            Position = UDim2.fromOffset(round(pad), y0 + round((rowH - face) / 2)), Size = UDim2.fromOffset(face, face), ZIndex = 4,
+        }, self.wContent)
+        corner(img, math.max(1, round(2 * s)))
+        stroke(img, C.White, 0.09, 1)
+        drawText(self.wContent, ln.name, tpx, font, pad + face + 6 * s, y0, rowH, ln.self and H_LABEL or H_VALUE, guard)
+        if ln.watching then
+            local sx = w - pad - tagW - 4 * s - ln.valueW
+            drawText(self.wContent, tag, lpx, font, sx, y0 + 1, rowH, H_WARN, guard)
+            drawTabular(self.wContent, ln.value, tpx, font, sx + tagW + 4 * s, y0, rowH, H_LABEL, guard)
+        end
+    end
+    if more > 0 then
+        local y0 = round(headH + rowFull * #lines)
+        drawText(self.wContent, "+" .. more .. " more", lpx, font, pad + face + 6 * s, y0, round(rowFull), H_LABEL, guard)
+    end
 end
 
 function Hud:SetVisible(b)
@@ -2672,8 +2864,13 @@ end
 
 function Hud:_update(dt)
     if not self.visible then return end
-    self:_updateBar(dt)
-    self:_updateList(dt)
+    for _, name in ipairs({ "_updateBar", "_updateList", "_updateWatchers" }) do
+        local ok, err = pcall(self[name], self, dt)
+        if not ok and self._lastErr ~= err then
+            self._lastErr = err
+            warn("[anubis hud] " .. name .. ": " .. tostring(err))
+        end
+    end
 end
 
 local TweenService = game:GetService("TweenService")
@@ -2704,6 +2901,7 @@ function Library:CreateWindow(cfg)
             hm:AddToggle({ Name = "Time", Default = true, Callback = function(v) hud.InfoBar.Time = v end })
             hm:AddToggle({ Name = "FPS", Default = true, Callback = function(v) hud.InfoBar.Fps = v end })
             hm:AddToggle({ Name = "Ping", Default = true, Callback = function(v) hud.InfoBar.Ping = v end })
+            hm:AddToggle({ Name = "Player list", Default = true, Callback = function(v) hud.Watchers.Enabled = v end })
             Library.SettingsCategories[#Library.SettingsCategories + 1] = cat
             if Library._settingsHook then Library._settingsHook(cat) end
         end
