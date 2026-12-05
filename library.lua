@@ -2359,7 +2359,7 @@ function Hud:_collectPlayers()
     local lines = {}
     for _, p in ipairs(Players:GetPlayers()) do
         local id = p.UserId
-        local watching = (p ~= me and me and p:GetAttribute("SpectateTargetUserId") == me.UserId) or self.wList[id] ~= nil
+        local watching = self.wList[id] ~= nil
         if watching then
             self.wSince[id] = self.wSince[id] or now
         else
